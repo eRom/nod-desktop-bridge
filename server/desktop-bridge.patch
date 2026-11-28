@@ -1,0 +1,405 @@
+diff --git a/src/providers/remote-desktop.ts b/src/providers/remote-desktop.ts
+new file mode 100644
+index 0000000..6d8cf3c
+--- /dev/null
++++ b/src/providers/remote-desktop.ts
+@@ -0,0 +1,134 @@
++import { randomUUID } from 'node:crypto';
++import { readFileSync } from 'node:fs';
++import type { DesktopControl } from '../ports/desktop.ts';
++
++export type RemoteDesktopControl = DesktopControl & { readonly platform: 'darwin' };
++
++type Options = {
++  env?: Record<string, string | undefined>;
++  lockPath?: string | URL;
++  fetch?: typeof fetch;
++  answerMs?: number;
++  startMs?: number;
++};
++
++const unreachable = 'STOPPED: The Mac bridge is unreachable, so this step did not run.';
++const tokenRefused = "STOPPED: The Mac bridge refused the server's token, so this step did not run.";
++const versionMismatch =
++  'STOPPED: The Mac bridge runs another computer use version, so this step did not run.';
++const paused = 'STOPPED: The Mac bridge is paused, so this step did not run.';
++const lockMissing = 'STOPPED: The Mac bridge version lock is missing, so this step did not run.';
++
++const neverSent = new Set(['ECONNREFUSED', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT']);
++
++function unconfirmed(detail: string) {
++  return Object.assign(new Error(`The Mac bridge did not confirm this step (${detail}).`), {
++    unconfirmed: true,
++  });
++}
++
++function readLock(lockPath: string | URL): string | undefined {
++  try {
++    const { helperSha256 } = JSON.parse(readFileSync(lockPath, 'utf8')) as { helperSha256?: unknown };
++    return typeof helperSha256 === 'string' && /^[0-9a-f]{64}$/i.test(helperSha256)
++      ? helperSha256
++      : undefined;
++  } catch {
++    return undefined;
++  }
++}
++
++function networkFailure(error: unknown) {
++  const cause = (error as { cause?: { code?: unknown } } | null)?.cause;
++  const code = cause?.code ?? (error as { code?: unknown } | null)?.code;
++  if (typeof code === 'string' && neverSent.has(code)) return new Error(unreachable);
++  if ((error as { name?: unknown } | null)?.name === 'TimeoutError') return unconfirmed('timeout');
++  return unconfirmed(typeof code === 'string' ? code : 'network error');
++}
++
++export function remoteDesktopControl(options: Options = {}): RemoteDesktopControl | undefined {
++  const {
++    env = process.env,
++    lockPath = new URL('./remote-desktop.lock.json', import.meta.url),
++    fetch: fetchImpl = globalThis.fetch,
++    answerMs = 120_000,
++    startMs = 85_000,
++  } = options;
++  const base = env.NOD_DESKTOP_BRIDGE_URL;
++  const token = env.NOD_DESKTOP_BRIDGE_TOKEN;
++  if (!base || !token) return undefined;
++  const endpoint = `${base.replace(/\/+$/, '')}/v1/request`;
++
++  async function send(
++    request: Record<string, unknown>,
++    helperSha256: string,
++    signal?: AbortSignal,
++  ): Promise<Record<string, unknown>> {
++    const signals = [AbortSignal.timeout(answerMs)];
++    if (signal) signals.push(signal);
++    let response: Response;
++    try {
++      response = await fetchImpl(endpoint, {
++        method: 'POST',
++        headers: {
++          authorization: `Bearer ${token}`,
++          'content-type': 'application/json',
++          'x-nod-helper-sha256': helperSha256,
++        },
++        body: JSON.stringify({ request }),
++        signal: AbortSignal.any(signals),
++      });
++    } catch (error) {
++      if (signal?.aborted) throw signal.reason;
++      throw networkFailure(error);
++    }
++    let body: unknown;
++    try {
++      body = await response.json();
++    } catch {
++      if (signal?.aborted) throw signal.reason;
++      body = undefined;
++    }
++    const answer = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : {};
++    if (response.status === 401) throw new Error(tokenRefused);
++    if (response.status === 409) throw new Error(versionMismatch);
++    if (response.status === 503)
++      throw new Error(
++        typeof answer.error === 'string' && answer.error.startsWith('PAUSED:') ? paused : unreachable,
++      );
++    if (response.status === 502 || response.status === 504) throw new Error(unreachable);
++    if (response.status !== 200) throw unconfirmed(`HTTP ${response.status}`);
++    if (body === null || typeof body !== 'object' || Array.isArray(body))
++      throw unconfirmed('malformed answer');
++    if (typeof answer.error === 'string') throw new Error(answer.error);
++    if (answer.error !== undefined) throw unconfirmed('malformed answer');
++    if (answer.result === undefined) return {};
++    if (answer.result === null || typeof answer.result !== 'object') throw unconfirmed('malformed answer');
++    return answer.result as Record<string, unknown>;
++  }
++
++  return {
++    platform: 'darwin',
++    request: async (input, signal) => {
++      const helperSha256 = readLock(lockPath);
++      if (!helperSha256) {
++        if (input.op === 'cancel') return {};
++        throw new Error(lockMissing);
++      }
++      if (input.op === 'cancel') return send(input, helperSha256, signal);
++      signal?.throwIfAborted();
++      const step = randomUUID();
++      const cancel = () =>
++        void send({ op: 'cancel', step }, helperSha256).catch(() => {});
++      signal?.addEventListener('abort', cancel, { once: true });
++      try {
++        return await send({ ...input, step, deadline: Date.now() + startMs }, helperSha256, signal);
++      } catch (error) {
++        if ((error as { unconfirmed?: boolean }).unconfirmed && !signal?.aborted) cancel();
++        throw error;
++      } finally {
++        signal?.removeEventListener('abort', cancel);
++      }
++    },
++  };
++}
+diff --git a/src/server/composition.ts b/src/server/composition.ts
+index e67fea0..0699cc4 100644
+--- a/src/server/composition.ts
++++ b/src/server/composition.ts
+@@ -60,6 +60,7 @@ import type { Trash } from '../ports/trash.ts';
+ import type { DesktopControl } from '../ports/desktop.ts';
+ import { desktopTrash } from '../providers/trash.ts';
+ import { desktopControl } from '../providers/desktop.ts';
++import { remoteDesktopControl } from '../providers/remote-desktop.ts';
+ import type { KeepAwake } from '../ports/keep-awake.ts';
+ import { desktopKeepAwake } from '../providers/keep-awake.ts';
+ import type { MemoryCurator } from '../ports/memory-curator.ts';
+@@ -534,7 +535,7 @@ export function createDefaultAdapters(
+       ready: computer?.ready,
+     }),
+     trash: desktopMode ? desktopTrash() : undefined,
+-    desktop: desktopMode ? desktopControl() : undefined,
++    desktop: desktopMode ? desktopControl() : remoteDesktopControl(),
+     keepAwake: desktopMode ? desktopKeepAwake() : undefined,
+     workspace: createDockerWorkspace({
+       container: env.WORKSPACE_CONTAINER || 'nod-workspace',
+@@ -1414,7 +1415,10 @@ async function initializeApplication(
+   let payments!: Awaited<ReturnType<typeof createPayments>>;
+   const previews = adapters.linkPreviews;
+   const icon = previews ? cachedIcons((origin) => previews.icon(origin)) : undefined;
+-  const computerUse = createComputerUse(pool, ownerId, { desktop: adapters.desktop });
++  const computerUse = createComputerUse(pool, ownerId, {
++    desktop: adapters.desktop,
++    platform: (adapters.desktop as { platform?: NodeJS.Platform } | undefined)?.platform,
++  });
+   const localFiles = createLocalFiles(pool, ownerId, {
+     dataRoot,
+     home: adapters.localFilesHome,
+diff --git a/tests/remote-desktop.test.ts b/tests/remote-desktop.test.ts
+new file mode 100644
+index 0000000..64bc62b
+--- /dev/null
++++ b/tests/remote-desktop.test.ts
+@@ -0,0 +1,226 @@
++import assert from 'node:assert/strict';
++import { mkdtempSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { test } from 'node:test';
++import { remoteDesktopControl } from '../src/providers/remote-desktop.ts';
++
++const sha = 'ab'.repeat(32);
++const env = { NOD_DESKTOP_BRIDGE_URL: 'https://bridge.example:8456', NOD_DESKTOP_BRIDGE_TOKEN: 'secret-token' };
++const messages = {
++  unreachable: 'STOPPED: The Mac bridge is unreachable, so this step did not run.',
++  token: "STOPPED: The Mac bridge refused the server's token, so this step did not run.",
++  version: 'STOPPED: The Mac bridge runs another computer use version, so this step did not run.',
++  paused: 'STOPPED: The Mac bridge is paused, so this step did not run.',
++  lock: 'STOPPED: The Mac bridge version lock is missing, so this step did not run.',
++};
++
++function lockFile(content: unknown = { nodRef: 'nod-v0.10.0', helperSha256: sha }) {
++  const path = join(mkdtempSync(join(tmpdir(), 'remote-desktop-')), 'remote-desktop.lock.json');
++  writeFileSync(path, typeof content === 'string' ? content : JSON.stringify(content));
++  return path;
++}
++
++type Call = { url: string; init: RequestInit; body: { request: Record<string, unknown> } };
++
++function fakeFetch(handler: (call: Call, index: number) => Response | Promise<Response>) {
++  const calls: Call[] = [];
++  const fetch = (async (url: string, init: RequestInit) => {
++    const call = { url, init, body: JSON.parse(String(init.body)) } as Call;
++    calls.push(call);
++    return handler(call, calls.length - 1);
++  }) as unknown as typeof globalThis.fetch;
++  return { calls, fetch };
++}
++
++const json = (body: unknown, status = 200) =>
++  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
++
++function control(fetch: typeof globalThis.fetch, extra: { lockPath?: string; answerMs?: number } = {}) {
++  const result = remoteDesktopControl({ env, fetch, lockPath: lockFile(), ...extra });
++  assert.ok(result);
++  return result;
++}
++
++const connectionError = (code: string) =>
++  Object.assign(new TypeError('fetch failed'), { cause: { code } });
++
++async function waitForCalls(calls: Call[], count: number) {
++  for (let attempt = 0; attempt < 100 && calls.length < count; attempt++)
++    await new Promise((resolve) => setTimeout(resolve, 5));
++  assert.ok(calls.length >= count, `expected ${count} calls, got ${calls.length}`);
++}
++
++test('returns undefined without the bridge url or the token', () => {
++  assert.equal(remoteDesktopControl({ env: { NOD_DESKTOP_BRIDGE_TOKEN: 'x' } }), undefined);
++  assert.equal(remoteDesktopControl({ env: { NOD_DESKTOP_BRIDGE_URL: 'https://x' } }), undefined);
++  assert.equal(remoteDesktopControl({ env: {} }), undefined);
++});
++
++test('reports the darwin platform', () => {
++  assert.equal(control(fakeFetch(() => json({ result: {} })).fetch).platform, 'darwin');
++});
++
++test('sends the step with its deadline and the lock headers, and resolves the result', async () => {
++  const { calls, fetch } = fakeFetch(() => json({ result: { apps: [1] } }));
++  const before = Date.now();
++  const result = await control(fetch).request({ op: 'apps' });
++  assert.deepEqual(result, { apps: [1] });
++  assert.equal(calls.length, 1);
++  assert.equal(calls[0]!.url, 'https://bridge.example:8456/v1/request');
++  assert.equal(calls[0]!.init.method, 'POST');
++  const headers = calls[0]!.init.headers as Record<string, string>;
++  assert.equal(headers.authorization, 'Bearer secret-token');
++  assert.equal(headers['x-nod-helper-sha256'], sha);
++  const request = calls[0]!.body.request;
++  assert.equal(request.op, 'apps');
++  assert.match(String(request.step), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
++  const deadline = Number(request.deadline);
++  assert.ok(deadline >= before + 84_000 && deadline <= Date.now() + 86_000, `deadline ${deadline}`);
++});
++
++test('a trailing slash on the bridge url does not double the path', async () => {
++  const { calls, fetch } = fakeFetch(() => json({ result: {} }));
++  const remote = remoteDesktopControl({
++    env: { ...env, NOD_DESKTOP_BRIDGE_URL: 'https://bridge.example:8456/' },
++    fetch,
++    lockPath: lockFile(),
++  });
++  await remote!.request({ op: 'apps' });
++  assert.equal(calls[0]!.url, 'https://bridge.example:8456/v1/request');
++});
++
++test('an answer without result resolves an empty object', async () => {
++  assert.deepEqual(await control(fakeFetch(() => json({})).fetch).request({ op: 'apps' }), {});
++});
++
++test('an error answer is rethrown word for word', async () => {
++  const { calls, fetch } = fakeFetch(() => json({ error: 'STALE_REF: x' }));
++  await assert.rejects(control(fetch).request({ op: 'click' }), { message: 'STALE_REF: x' });
++  assert.equal(calls.length, 1, 'a reported error must not trigger a cancel');
++});
++
++const malformedBodies: [string, string][] = [
++  ['invalid JSON', '{"result":'],
++  ['null', 'null'],
++  ['an array', '[]'],
++];
++
++for (const [name, text] of malformedBodies)
++  test(`a 200 with ${name} is an unconfirmed delivery and asks for a cancel`, async () => {
++    const { calls, fetch } = fakeFetch((_call, index) =>
++      index === 0 ? new Response(text, { status: 200 }) : json({ result: {} }),
++    );
++    await assert.rejects(control(fetch).request({ op: 'apps' }), (error: Error) => {
++      assert.equal(error.message, 'The Mac bridge did not confirm this step (malformed answer).');
++      assert.ok(!error.message.startsWith('STOPPED:'));
++      return true;
++    });
++    await waitForCalls(calls, 2);
++    assert.deepEqual(calls[1]!.body, { request: { op: 'cancel', step: calls[0]!.body.request.step } });
++  });
++
++const statusCases: [string, () => Response, string | RegExp][] = [
++  ['401', () => json({}, 401), messages.token],
++  ['409', () => json({ error: 'VERSION_MISMATCH: x' }, 409), messages.version],
++  ['503 paused', () => json({ error: 'PAUSED: no helper' }, 503), messages.paused],
++  ['502', () => new Response('bad gateway', { status: 502 }), messages.unreachable],
++  ['504', () => new Response('', { status: 504 }), messages.unreachable],
++  ['503 without body', () => new Response('', { status: 503 }), messages.unreachable],
++  ['503 other body', () => json({ error: 'busy' }, 503), messages.unreachable],
++];
++
++for (const [name, answer, message] of statusCases)
++  test(`maps ${name} to a step that certainly did not run`, async () => {
++    const { calls, fetch } = fakeFetch(answer);
++    await assert.rejects(control(fetch).request({ op: 'apps' }), { message });
++    assert.equal(calls.length, 1, 'a step that did not run needs no cancel');
++  });
++
++test('maps 500 to an unconfirmed delivery, never STOPPED, and asks for a cancel', async () => {
++  const { calls, fetch } = fakeFetch((_call, index) => (index === 0 ? json({}, 500) : json({ result: {} })));
++  await assert.rejects(control(fetch).request({ op: 'apps' }), (error: Error) => {
++    assert.equal(error.message, 'The Mac bridge did not confirm this step (HTTP 500).');
++    return true;
++  });
++  await waitForCalls(calls, 2);
++  assert.deepEqual(calls[1]!.body, { request: { op: 'cancel', step: calls[0]!.body.request.step } });
++});
++
++for (const code of ['ECONNREFUSED', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT'])
++  test(`${code} means the bridge is unreachable`, async () => {
++    const { fetch } = fakeFetch(() => {
++      throw connectionError(code);
++    });
++    await assert.rejects(control(fetch).request({ op: 'apps' }), { message: messages.unreachable });
++  });
++
++test('ECONNRESET is an unconfirmed delivery, not a STOPPED error', async () => {
++  const { calls, fetch } = fakeFetch((_call, index) => {
++    if (index === 0) throw connectionError('ECONNRESET');
++    return json({ result: {} });
++  });
++  await assert.rejects(control(fetch).request({ op: 'apps' }), (error: Error) => {
++    assert.equal(error.message, 'The Mac bridge did not confirm this step (ECONNRESET).');
++    return true;
++  });
++  await waitForCalls(calls, 2);
++  assert.equal(calls[1]!.body.request.op, 'cancel');
++});
++
++test('an answer slower than answerMs is an unconfirmed delivery', async () => {
++  const { fetch } = fakeFetch(
++    ({ init }) =>
++      new Promise<Response>((_resolve, reject) =>
++        init.signal!.addEventListener('abort', () => reject(init.signal!.reason)),
++      ),
++  );
++  await assert.rejects(control(fetch, { answerMs: 20 }).request({ op: 'apps' }), (error: Error) => {
++    assert.equal(error.message, 'The Mac bridge did not confirm this step (timeout).');
++    return true;
++  });
++});
++
++test('aborting the caller signal posts a cancel for the same step and rejects with the reason', async () => {
++  const { calls, fetch } = fakeFetch(
++    ({ init, body }) =>
++      body.request.op === 'cancel'
++        ? json({ result: {} })
++        : new Promise<Response>((_resolve, reject) =>
++            init.signal!.addEventListener('abort', () => reject(init.signal!.reason)),
++          ),
++  );
++  const controller = new AbortController();
++  const pending = control(fetch).request({ op: 'apps' }, controller.signal);
++  const rejection = assert.rejects(pending, { message: 'user stop' });
++  await waitForCalls(calls, 1);
++  controller.abort(new Error('user stop'));
++  await rejection;
++  await waitForCalls(calls, 2);
++  assert.equal(calls.length, 2);
++  assert.deepEqual(calls[1]!.body, { request: { op: 'cancel', step: calls[0]!.body.request.step } });
++});
++
++test('an already aborted signal sends nothing', async () => {
++  const { calls, fetch } = fakeFetch(() => json({ result: {} }));
++  await assert.rejects(control(fetch).request({ op: 'apps' }, AbortSignal.abort(new Error('early'))), {
++    message: 'early',
++  });
++  assert.equal(calls.length, 0);
++});
++
++test('a cancel request is forwarded as is, without step or deadline', async () => {
++  const { calls, fetch } = fakeFetch(() => json({ result: {} }));
++  assert.deepEqual(await control(fetch).request({ op: 'cancel' }), {});
++  assert.deepEqual(calls[0]!.body, { request: { op: 'cancel' } });
++});
++
++test('without the lock, steps are refused and cancel resolves empty without any call', async () => {
++  for (const lockPath of [join(tmpdir(), 'remote-desktop-no-such-lock.json'), lockFile('not json'), lockFile({ helperSha256: 'short' })]) {
++    const { calls, fetch } = fakeFetch(() => json({ result: {} }));
++    const remote = control(fetch, { lockPath });
++    await assert.rejects(remote.request({ op: 'apps' }), { message: messages.lock });
++    assert.deepEqual(await remote.request({ op: 'cancel' }), {});
++    assert.equal(calls.length, 0);
++  }
++});

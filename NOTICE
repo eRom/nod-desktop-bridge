@@ -1,0 +1,21 @@
+nod-desktop-bridge
+Copyright 2026 eRom
+
+This product includes software developed at n8n GmbH (https://n8n.io/).
+
+It contains material from Nod (https://github.com/n8n-io/nod), licensed under
+the Apache License, Version 2.0, whose NOTICE reads in part:
+
+  Nod
+  Copyright 2026 n8n GmbH
+
+  This product includes software developed at n8n GmbH (https://n8n.io/).
+
+Files containing Nod material:
+- bridge/src/guard-rules.ts: blocks copied from Nod nod-v0.10.3
+  (src/server/computer-use.ts), unchanged except for the added `export`.
+- scripts/test/fixtures/nod-v0.10.0-desktop-package.json: a copy of Nod's
+  desktop/package.json at nod-v0.10.0.
+- server/desktop-bridge.patch: a patch to Nod that adds
+  src/providers/remote-desktop.ts and tests/remote-desktop.test.ts and
+  modifies src/server/composition.ts.
