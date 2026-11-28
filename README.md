@@ -1,3 +1,5 @@
+![nod-desktop-bridge](media/cover.webp)
+
 # nod-desktop-bridge
 
 Lets a self-hosted [Nod](https://github.com/n8n-io/nod) server use the apps of a Mac (clicks, typing, screenshots) through Nod's own Computer use, with Nod's own safety rules and a second layer of refusals on the Mac.
