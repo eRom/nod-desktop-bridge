@@ -9,7 +9,7 @@ export type HelperContract = {
   unrecognised: string[];
 };
 
-/** Options of createComputerHelper known to the bridge (signature of 2026-11-27, tag nod-v0.10.0). */
+/** Options of createComputerHelper known to the bridge (signature of tag nod-v0.11.0; commandOutput is a test seam left at its default). */
 const KNOWN_OPTIONS = [
   'binary',
   'helper',
@@ -18,6 +18,7 @@ const KNOWN_OPTIONS = [
   'platform',
   'sandboxed',
   'requestPermission',
+  'commandOutput',
   'ownerIdleSeconds',
   'ownerWaitMs',
   'lingerMs',

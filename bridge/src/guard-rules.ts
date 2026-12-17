@@ -1,8 +1,8 @@
 // Rule tables of the bridge's defense in depth.
-// Blocks marked "Copied from Nod" come from Nod nod-v0.10.3 (src/server/computer-use.ts),
+// Blocks marked "Copied from Nod" come from Nod nod-v0.11.0 (src/server/computer-use.ts),
 // Copyright 2026 n8n GmbH, Apache License 2.0. They are unchanged except for the added `export`.
 
-// Copied from Nod nod-v0.10.3 (src/server/computer-use.ts, systemKeys), to be resynchronized on each Nod upgrade.
+// Copied from Nod nod-v0.11.0 (src/server/computer-use.ts, systemKeys), to be resynchronized on each Nod upgrade.
 export const systemKeys = new Set([
   'cmd+shift+esc',
   'cmd+shift+q',
@@ -31,7 +31,7 @@ export const systemKeys = new Set([
   'ctrl+right',
 ]);
 
-// Copied from Nod nod-v0.10.3 (src/server/computer-use.ts, otherSystemKeys, required by systemShortcut), to be resynchronized on each Nod upgrade.
+// Copied from Nod nod-v0.11.0 (src/server/computer-use.ts, otherSystemKeys, required by systemShortcut), to be resynchronized on each Nod upgrade.
 export const otherSystemKeys = new Set([
   'opt+space',
   'opt+tab',
@@ -58,7 +58,7 @@ export const otherSystemKeys = new Set([
   ...Array.from({ length: 12 }, (_, index) => `ctrl+opt+f${index + 1}`),
 ]);
 
-// Copied from Nod nod-v0.10.3 (src/server/computer-use.ts, modifierNames), to be resynchronized on each Nod upgrade.
+// Copied from Nod nod-v0.11.0 (src/server/computer-use.ts, modifierNames), to be resynchronized on each Nod upgrade.
 export const modifierNames: Record<string, string> = {
   command: 'cmd',
   meta: 'cmd',
@@ -80,7 +80,7 @@ export const modifierNames: Record<string, string> = {
   escape: 'esc',
 };
 
-// Copied from Nod nod-v0.10.3 (src/server/computer-use.ts, systemShortcut), to be resynchronized on each Nod upgrade.
+// Copied from Nod nod-v0.11.0 (src/server/computer-use.ts, systemShortcut), to be resynchronized on each Nod upgrade.
 export function systemShortcut(keys: string, platform: string = process.platform) {
   const parts = keys
     .toLowerCase()
@@ -99,17 +99,17 @@ export function systemShortcut(keys: string, platform: string = process.platform
   );
 }
 
-// Copied from Nod nod-v0.10.3 (src/server/computer-use.ts, leaf), to be resynchronized on each Nod upgrade.
+// Copied from Nod nod-v0.11.0 (src/server/computer-use.ts, leaf), to be resynchronized on each Nod upgrade.
 export function leaf(id: string) {
   return id.trim().toLowerCase().split(/[\\/]/).at(-1) ?? '';
 }
 
-// Copied from Nod nod-v0.10.3 (src/server/computer-use.ts, appKey), to be resynchronized on each Nod upgrade.
+// Copied from Nod nod-v0.11.0 (src/server/computer-use.ts, appKey), to be resynchronized on each Nod upgrade.
 export function appKey(id: string) {
   return leaf(id).replace(/\.(exe|desktop)$/, '');
 }
 
-// Copied from Nod nod-v0.10.3 (src/server/computer-use.ts, blockedApps), to be resynchronized on each Nod upgrade.
+// Copied from Nod nod-v0.11.0 (src/server/computer-use.ts, blockedApps), to be resynchronized on each Nod upgrade.
 export const blockedApps: Array<[RegExp, string]> = [
   [/^(dev\.nod\.desktop(\..+)?|com\.github\.electron|io\.n8n\.nod|nod)$/, 'Nod itself'],
   [
@@ -117,7 +117,7 @@ export const blockedApps: Array<[RegExp, string]> = [
     'a terminal',
   ],
   [
-    /^(com\.apple\.scripteditor2|com\.apple\.automator|com\.apple\.shortcuts|com\.raycast\.macos|com\.runningwithcrayons\.alfred|com\.docker\.docker|docker desktop|wscript|cscript|mshta|rundll32|regsvr32|python[w0-9.]*|node)$/,
+    /^(com\.apple\.scripteditor2|com\.apple\.automator|com\.apple\.shortcuts|com\.raycast\.macos|com\.runningwithcrayons\.alfred|com\.docker\.docker|docker desktop|wscript|cscript|mshta|rundll32|regsvr32|org\.python\..*|python[w0-9.]*|node)$/,
     'an app that runs scripts or commands',
   ],
   [
@@ -139,7 +139,7 @@ export const blockedApps: Array<[RegExp, string]> = [
   [/ledger\.live|exodus|electrum|trezor|metamask|phantom|wallet/, 'a crypto wallet'],
 ];
 
-// Copied from Nod nod-v0.10.3 (src/server/computer-use.ts, viewOnlyApps), to be resynchronized on each Nod upgrade.
+// Copied from Nod nod-v0.11.0 (src/server/computer-use.ts, viewOnlyApps), to be resynchronized on each Nod upgrade.
 export const viewOnlyApps: Array<[RegExp, string]> = [
   [
     /^(com\.google\.chrome.*|com\.apple\.safari.*|company\.thebrowser\..*|org\.mozilla\.(?!thunderbird).*|com\.microsoft\.edge.*|com\.brave\.browser.*|com\.operasoftware\..*|com\.vivaldi\..*|app\.zen-browser\..*|com\.kagi\..*|ai\.perplexity\..*|com\.openai\.atlas.*|org\.chromium\..*|chrome|google-chrome(-stable|-beta)?|chromium(-browser)?|msedge|microsoft-edge(-stable)?|firefox(-esr)?|brave(-browser)?|opera|vivaldi(-stable)?|arc|librewolf|zen|org\.gnome\.epiphany|epiphany)$/,
@@ -151,7 +151,7 @@ export const viewOnlyApps: Array<[RegExp, string]> = [
   ],
 ];
 
-// Copied from Nod nod-v0.10.3 (src/server/computer-use.ts, systemMenu), to be resynchronized on each Nod upgrade.
+// Copied from Nod nod-v0.11.0 (src/server/computer-use.ts, systemMenu), to be resynchronized on each Nod upgrade.
 export const systemMenu =
   /^(apple|services|restart|shut down|log out\b.*|lock screen|force quit\b.*|system settings|system preferences|sleep|about this mac|recent items)(…|\.\.\.)?$/i;
 
